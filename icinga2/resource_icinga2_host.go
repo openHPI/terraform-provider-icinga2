@@ -3,6 +3,7 @@ package icinga2
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/hashicorp/terraform/helper/schema"
 	"github.com/lrsmith/go-icinga2-api/iapi"
@@ -61,8 +62,25 @@ func resourceIcinga2Host() *schema.Resource {
 				Optional: true,
 				ForceNew: true,
 			},
+			"initial_downtime_duration": {
+				Type:        schema.TypeInt,
+				Optional:    true,
+				Description: "Duration in seconds of the downtime to schedule at host creation",
+				ForceNew:    true,
+			},
 		},
 	}
+}
+
+type DowntimeRequest struct {
+	Author      string `json:"author"`
+	Comment     string `json:"comment"`
+	StartTime   int    `json:"start_time"`
+	EndTime     int    `json:"end_time"`
+	Fixed       bool   `json:"fixed"`
+	AllServices bool   `json:"all_services"`
+	Type        string `json:"type"`
+	Filter      string `json:"filter"`
 }
 
 func resourceIcinga2HostCreate(d *schema.ResourceData, meta interface{}) error {
@@ -74,6 +92,7 @@ func resourceIcinga2HostCreate(d *schema.ResourceData, meta interface{}) error {
 	checkCommand := d.Get("check_command").(string)
 	zone := d.Get("zone").(string)
 	vars := make(map[string]interface{})
+	downtimeDuration := d.Get("initial_downtime_duration").(int)
 
 	iterator := d.Get("vars").(map[string]interface{})
 	for key, value := range iterator {
@@ -111,6 +130,32 @@ func resourceIcinga2HostCreate(d *schema.ResourceData, meta interface{}) error {
 		if host.Name == hostname {
 			d.SetId(hostname)
 			found = true
+		}
+	}
+
+	if downtimeDuration > 0 {
+		payload := DowntimeRequest{
+			Author:      "terraform-provider-icinga2",
+			Comment:     "Initial downtime",
+			StartTime:   int(time.Now().Unix()),
+			EndTime:     int(time.Now().Unix()) + downtimeDuration,
+			Fixed:       true,
+			AllServices: true,
+			Type:        "Host",
+			Filter:      fmt.Sprintf("host.name==\"%s\"", hostname),
+		}
+
+		payloadJSON, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("Failed to marshal downtime payload: %v", err)
+		}
+
+		r, err := client.NewAPIRequest("POST", "/actions/schedule-downtime", payloadJSON)
+		if err != nil {
+			return fmt.Errorf("Failed to create initial downtime: %v", err)
+		}
+		if r.Code != 200 {
+			return fmt.Errorf("Failed to create initial downtime: %v", r)
 		}
 	}
 
